@@ -76,9 +76,9 @@
   - [x] Native GitHub Releases & Reddit JSON extractors + `gallery-dl` bridge in `omnifetch-extractor`
   - [x] `rookie` browser cookie import (macOS & Windows 11)
   - [x] `yt-dlp` EJS JS-runtime (`deno`/`node`/`bun`) & `gallery-dl` diagnostics in `omnifetch check`
-- [ ] **6.3 Scheduler, Native Messaging & Browser Extension**
-  - [ ] Time-windowed scheduler & post-queue OS power hooks (`pmset` / `SetSuspendState`) in `omnifetch-engine`
-  - [ ] Native Messaging host (`stdin`/`stdout` length-prefixed JSON) + Chrome/Firefox/Edge extension (handoff + `blob:`/MSE stream capture)
+- [x] **6.3 Scheduler, Native Messaging & Browser Extension**
+  - [x] Time-windowed scheduler & post-queue OS power hooks (`pmset` / `SetSuspendState`) in `omnifetch-engine`
+  - [x] Native Messaging host (`omnifetch native-host` `stdin`/`stdout` length-prefixed JSON) + Chrome/Edge/Firefox MV3 extension (`extensions/browser/`)
 - [ ] **6.4 GPUI Desktop Polish & Release Packaging**
   - [ ] URL input bar, pause/resume/cancel controls, visual progress bars, settings & cookie panel
   - [ ] macOS `.app`/`.dmg` (`Info.plist`, `.icns`) & Windows 11 installer (`installer.iss`)

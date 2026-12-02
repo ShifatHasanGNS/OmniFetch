@@ -8,7 +8,10 @@ use omnifetch_core::{
     ChecksumAlgorithm, ContentFilter, DownloadRequest, EngineEvent, MediaCategory, PageScanMode,
     PostProcessStep, TaskId,
 };
-use omnifetch_engine::{EngineConfig, OmniFetchEngine};
+use omnifetch_engine::{
+    EngineConfig, NativeMessageRequest, NativeMessageResponse, OmniFetchEngine,
+    read_native_message, write_native_message,
+};
 use omnifetch_extractor::{GalleryDlExtractor, YtDlpExtractor};
 use omnifetch_scraper::discover_chromium_binary;
 
@@ -69,6 +72,8 @@ enum Command {
     },
     /// Check external sidecar tools (`ffmpeg`, `yt-dlp`, `chromium`).
     Check,
+    /// Run as a browser Native Messaging host reading length-prefixed JSON from stdin.
+    NativeHost,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -129,6 +134,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             run_diagnostics();
             Ok(())
         }
+        Command::NativeHost => run_native_host().await,
         Command::Download {
             url,
             output_dir,
@@ -343,6 +349,26 @@ async fn wait_for_tasks(
     } else {
         Ok(())
     }
+}
+
+async fn run_native_host() -> Result<(), Box<dyn std::error::Error>> {
+    let engine = OmniFetchEngine::new(EngineConfig::default())?;
+    let mut stdin = std::io::stdin().lock();
+    let mut stdout = std::io::stdout().lock();
+
+    while let Some(msg) = read_native_message(&mut stdin)? {
+        let resp = match msg {
+            NativeMessageRequest::Ping => NativeMessageResponse::Pong,
+            NativeMessageRequest::Enqueue { request } => match engine.enqueue(*request).await {
+                Ok(task_id) => NativeMessageResponse::Queued { task_id },
+                Err(err) => NativeMessageResponse::Error {
+                    message: err.to_string(),
+                },
+            },
+        };
+        write_native_message(&mut stdout, &resp)?;
+    }
+    Ok(())
 }
 
 fn format_bytes(bytes: u64) -> String {

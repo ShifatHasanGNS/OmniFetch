@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    body { font-family: system-ui, sans-serif; width: 240px; padding: 12px; background: #111318; color: #f8fafc; }
+    h3 { margin: 0 0 10px 0; font-size: 14px; }
+    button { width: 100%; margin-bottom: 6px; padding: 8px; border: 1px solid #2a2f3a; border-radius: 6px; background: #1f2937; color: #f8fafc; cursor: pointer; text-align: left; }
+    button:hover { background: #0f766e; }
+    #status { font-size: 11px; color: #9ca3af; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <h3>OmniFetch Companion</h3>
+  <button data-cat="All">Scan Page: All Media</button>
+  <button data-cat="Image">Scan Page: Images Only</button>
+  <button data-cat="Video">Scan Page: Videos Only</button>
+  <button data-cat="Document">Scan Page: Documents Only</button>
+  <div id="status">Ready</div>
+  <script src="popup.js"></script>
+</body>
+</html>

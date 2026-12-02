@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "OmniFetch Companion",
+  "version": "0.1.0",
+  "description": "Send downloads, cookies, streaming manifests, and web-page scans directly to OmniFetch.",
+  "permissions": [
+    "downloads",
+    "contextMenus",
+    "cookies",
+    "activeTab",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  }
+}
