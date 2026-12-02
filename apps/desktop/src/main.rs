@@ -7,17 +7,19 @@ mod theme;
 mod tokio_bridge;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use components::{card, choice_chip, keycap, section_label, status_banner};
 use gpui::{
-    App, AppContext, Application, Bounds, Context, InteractiveElement, IntoElement, ParentElement,
-    Render, StatefulInteractiveElement, Styled, TitlebarOptions, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    App, AppContext, Application, Bounds, Context, ExternalPaths, FocusHandle, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
+    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions, div,
+    prelude::*, px, size,
 };
 use omnifetch_convert::FfmpegSidecar;
 use omnifetch_core::{
-    ContentFilter, DownloadRequest, EngineEvent, MediaCategory, PageScanMode, TaskId, TaskState,
+    ContentFilter, DownloadRequest, EngineEvent, MediaCategory, PageScanMode, PostProcessStep,
+    TaskId, TaskState,
 };
 use omnifetch_engine::{EngineConfig, OmniFetchEngine};
 use omnifetch_extractor::YtDlpExtractor;
@@ -32,24 +34,42 @@ enum NavTab {
     Diagnostics,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskFilterTab {
+    All,
+    Active,
+    Completed,
+    Failed,
+}
+
 #[derive(Debug, Clone)]
 struct TaskRow {
     id: TaskId,
     label: String,
+    request: DownloadRequest,
     state: TaskState,
     downloaded_bytes: u64,
     total_bytes: Option<u64>,
     speed_bytes_per_sec: u64,
+    eta_seconds: Option<u64>,
+    output_path: Option<PathBuf>,
     message: Option<String>,
 }
 
 struct OmniFetchApp {
     engine: OmniFetchEngine,
+    focus_handle: FocusHandle,
     output_dir: PathBuf,
     active_tab: NavTab,
+    task_filter: TaskFilterTab,
     is_dark: bool,
+    url_input: String,
+    connections_max: u16,
+    auto_extract_archive: bool,
+    extract_mp3: bool,
     scan_mode: PageScanMode,
     selected_category: MediaCategory,
+    min_bytes_filter: Option<u64>,
     tasks: Vec<TaskRow>,
     status_line: String,
 }
@@ -76,15 +96,21 @@ impl OmniFetchApp {
 
         Self {
             engine,
+            focus_handle: cx.focus_handle(),
             output_dir,
             active_tab: NavTab::Downloads,
+            task_filter: TaskFilterTab::All,
             is_dark: true,
+            url_input: String::new(),
+            connections_max: 8,
+            auto_extract_archive: false,
+            extract_mp3: false,
             scan_mode: PageScanMode::Auto,
             selected_category: MediaCategory::All,
+            min_bytes_filter: None,
             tasks: Vec::new(),
-            status_line:
-                "Ready — copy any URL or web-page link and click Paste & Download or Scan Page."
-                    .into(),
+            status_line: "Type or paste URL(s), drop a .torrent/.txt file, or scan a web page."
+                .into(),
         }
     }
 
@@ -108,6 +134,7 @@ impl OmniFetchApp {
                     row.downloaded_bytes = p.downloaded_bytes;
                     row.total_bytes = p.total_bytes;
                     row.speed_bytes_per_sec = p.speed_bytes_per_second;
+                    row.eta_seconds = p.eta_seconds;
                 }
             }
             EngineEvent::Completed {
@@ -116,6 +143,7 @@ impl OmniFetchApp {
             } => {
                 if let Some(row) = self.tasks.iter_mut().find(|t| t.id == task_id) {
                     row.state = TaskState::Completed;
+                    row.output_path = Some(PathBuf::from(&output_path));
                     row.message = Some(format!("Saved: {output_path}"));
                 }
             }
@@ -155,27 +183,172 @@ impl OmniFetchApp {
         }
     }
 
-    fn enqueue_from_clipboard(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-            self.status_line = "Clipboard does not contain text.".into();
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let cmd_or_ctrl = event.keystroke.modifiers.platform || event.keystroke.modifiers.control;
+
+        if cmd_or_ctrl && key == "v" {
+            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                self.url_input.push_str(text.trim());
+                cx.notify();
+            }
+            return;
+        }
+        if cmd_or_ctrl && key == "o" {
+            self.choose_output_folder(cx);
+            return;
+        }
+
+        match key {
+            "backspace" => {
+                self.url_input.pop();
+                cx.notify();
+            }
+            "escape" => {
+                self.url_input.clear();
+                cx.notify();
+            }
+            "enter" => {
+                if self.active_tab == NavTab::PageScanner {
+                    self.submit_scan(cx);
+                } else {
+                    self.submit_url_input(cx);
+                }
+            }
+            _ => {
+                if !cmd_or_ctrl
+                    && let Some(ch) = &event.keystroke.key_char
+                    && !ch.chars().any(char::is_control)
+                {
+                    self.url_input.push_str(ch);
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn handle_dropped_paths(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        let mut urls = Vec::new();
+        for path in paths.paths() {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            if ext == "txt" {
+                if let Ok(content) = std::fs::read_to_string(path) {
+                    for line in content.lines() {
+                        let trimmed = line.trim();
+                        if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                            urls.push(trimmed.to_string());
+                        }
+                    }
+                }
+            } else if matches!(ext.as_str(), "torrent" | "meta4" | "metalink") {
+                urls.push(format!("file://{}", path.display()));
+            }
+        }
+        if urls.is_empty() {
+            self.status_line = "Drop a .txt URL list, .torrent, or .meta4/.metalink file.".into();
             cx.notify();
             return;
+        }
+        self.enqueue_urls(urls, cx);
+    }
+
+    fn import_from_file(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(
+                "URL Lists & Torrents",
+                &["txt", "torrent", "meta4", "metalink"],
+            )
+            .pick_file()
+        else {
+            return;
+        };
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        let mut urls = Vec::new();
+        if ext == "txt" {
+            if let Ok(content) = std::fs::read_to_string(&path) {
+                for line in content.lines() {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                        urls.push(trimmed.to_string());
+                    }
+                }
+            }
+        } else {
+            urls.push(format!("file://{}", path.display()));
+        }
+        if urls.is_empty() {
+            self.status_line = format!("No valid URLs found in {}.", path.display());
+            cx.notify();
+            return;
+        }
+        self.enqueue_urls(urls, cx);
+    }
+
+    fn paste_into_input(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.url_input = text.trim().to_string();
+            cx.notify();
+        } else {
+            self.status_line = "Clipboard does not contain text.".into();
+            cx.notify();
+        }
+    }
+
+    fn submit_url_input(&mut self, cx: &mut Context<Self>) {
+        let source = if self.url_input.trim().is_empty() {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap_or_default()
+        } else {
+            self.url_input.clone()
         };
 
-        let urls: Vec<String> = text
+        let urls: Vec<String> = source
             .lines()
+            .flat_map(|l| l.split_whitespace())
             .map(str::trim)
             .filter(|l| !l.is_empty())
             .map(ToString::to_string)
             .collect();
         if urls.is_empty() {
-            self.status_line = "No URLs found in clipboard.".into();
+            self.status_line = "Enter or paste at least one URL.".into();
             cx.notify();
             return;
         }
+        self.url_input.clear();
+        self.enqueue_urls(urls, cx);
+    }
 
-        let engine = self.engine.clone();
+    fn enqueue_urls(&mut self, urls: Vec<String>, cx: &mut Context<Self>) {
+        let mut post_process = Vec::new();
+        if self.extract_mp3 {
+            post_process.push(PostProcessStep::ExtractAudio {
+                format: "mp3".into(),
+                bitrate_kbps: Some(192),
+                embed_thumbnail: false,
+            });
+        }
+        if self.auto_extract_archive {
+            post_process.push(PostProcessStep::ExtractArchive {
+                delete_archive_after: false,
+            });
+        }
+
         let output_dir = self.output_dir.clone();
+        let connections_max = self.connections_max;
         let requests: Vec<DownloadRequest> = urls
             .iter()
             .map(|url| DownloadRequest {
@@ -185,67 +358,83 @@ impl OmniFetchApp {
                 kind_hint: None,
                 headers: BTreeMap::new(),
                 proxy_url: None,
-                connections_max: 8,
+                connections_max,
                 speed_limit_bytes_per_second: None,
-                post_process: Vec::new(),
+                post_process: post_process.clone(),
                 content_filter: None,
             })
             .collect();
 
         let labels = urls;
+        let req_clones = requests.clone();
+        let engine = self.engine.clone();
         let task = Tokio::spawn(cx, async move { engine.enqueue_bulk(requests).await });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(ids)) = task.await {
-                let _ = this.update(cx, |app, cx| {
-                    for (id, label) in ids.into_iter().zip(labels) {
-                        app.tasks.insert(
-                            0,
-                            TaskRow {
-                                id,
-                                label,
-                                state: TaskState::Queued,
-                                downloaded_bytes: 0,
-                                total_bytes: None,
-                                speed_bytes_per_sec: 0,
-                                message: None,
-                            },
-                        );
+            let res = task.await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(Ok(ids)) => {
+                        let count = ids.len();
+                        for ((id, label), req) in ids.into_iter().zip(labels).zip(req_clones) {
+                            app.tasks.insert(
+                                0,
+                                TaskRow {
+                                    id,
+                                    label,
+                                    request: req,
+                                    state: TaskState::Queued,
+                                    downloaded_bytes: 0,
+                                    total_bytes: None,
+                                    speed_bytes_per_sec: 0,
+                                    eta_seconds: None,
+                                    output_path: None,
+                                    message: None,
+                                },
+                            );
+                        }
+                        app.active_tab = NavTab::Downloads;
+                        app.status_line = format!("Queued {count} download(s).");
                     }
-                    app.active_tab = NavTab::Downloads;
-                    app.status_line = "Queued download(s) from clipboard.".into();
-                    cx.notify();
-                });
-            }
+                    Ok(Err(err)) => app.status_line = format!("Queue error: {err}"),
+                    Err(err) => app.status_line = format!("Task error: {err}"),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
 
-    fn scan_page_from_clipboard(&mut self, cx: &mut Context<Self>) {
-        let Some(url) = cx
-            .read_from_clipboard()
-            .and_then(|item| item.text())
-            .map(|t| t.trim().to_string())
-            .filter(|t| !t.is_empty())
-        else {
-            self.status_line = "Copy a web-page URL to the clipboard first.".into();
+    fn submit_scan(&mut self, cx: &mut Context<Self>) {
+        let raw = if self.url_input.trim().is_empty() {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap_or_default()
+        } else {
+            self.url_input.clone()
+        };
+        let url = raw.trim().to_string();
+        if url.is_empty() {
+            self.status_line = "Enter or paste a web-page URL to scan.".into();
             cx.notify();
             return;
-        };
+        }
 
         let engine = self.engine.clone();
         let output_dir = self.output_dir.clone();
         let mode = self.scan_mode;
         let filter = ContentFilter {
             categories: vec![self.selected_category],
+            bytes_min: self.min_bytes_filter,
             ..Default::default()
         };
 
         self.status_line = format!("Scanning {url} ({mode:?})...");
         cx.notify();
 
+        let scan_url = url.clone();
         let task = Tokio::spawn(cx, async move {
             engine
-                .scan_and_enqueue(&url, mode, filter, output_dir)
+                .scan_and_enqueue(&scan_url, mode, filter, output_dir)
                 .await
         });
         cx.spawn(async move |this, cx| {
@@ -253,16 +442,31 @@ impl OmniFetchApp {
             let _ = this.update(cx, |app, cx| {
                 match res {
                     Ok(Ok((_scan_id, queued_ids))) => {
+                        let out_dir = app.output_dir.clone();
                         for id in queued_ids {
                             app.tasks.insert(
                                 0,
                                 TaskRow {
                                     id,
                                     label: format!("Scanned item {id}"),
+                                    request: DownloadRequest {
+                                        url: url.clone(),
+                                        output_dir: out_dir.clone(),
+                                        filename_override: None,
+                                        kind_hint: None,
+                                        headers: BTreeMap::new(),
+                                        proxy_url: None,
+                                        connections_max: app.connections_max,
+                                        speed_limit_bytes_per_second: None,
+                                        post_process: Vec::new(),
+                                        content_filter: None,
+                                    },
                                     state: TaskState::Queued,
                                     downloaded_bytes: 0,
                                     total_bytes: None,
                                     speed_bytes_per_sec: 0,
+                                    eta_seconds: None,
+                                    output_path: None,
                                     message: None,
                                 },
                             );
@@ -292,6 +496,38 @@ impl OmniFetchApp {
         .detach();
     }
 
+    fn retry_task(&mut self, task_id: TaskId, cx: &mut Context<Self>) {
+        let Some(row) = self.tasks.iter().find(|t| t.id == task_id).cloned() else {
+            return;
+        };
+        let engine = self.engine.clone();
+        let req = row.request.clone();
+        let task = Tokio::spawn(cx, async move { engine.enqueue(req).await });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(new_id)) = task.await {
+                let _ = this.update(cx, |app, cx| {
+                    app.tasks.insert(
+                        0,
+                        TaskRow {
+                            id: new_id,
+                            label: row.label,
+                            request: row.request,
+                            state: TaskState::Queued,
+                            downloaded_bytes: 0,
+                            total_bytes: None,
+                            speed_bytes_per_sec: 0,
+                            eta_seconds: None,
+                            output_path: None,
+                            message: None,
+                        },
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn choose_output_folder(&mut self, cx: &mut Context<Self>) {
         if let Some(folder) = rfd::FileDialog::new()
             .set_directory(&self.output_dir)
@@ -305,7 +541,7 @@ impl OmniFetchApp {
 
     fn render_sidebar(&self, t: ThemeTokens, cx: &mut Context<Self>) -> impl IntoElement {
         div()
-            .w(px(210.0))
+            .w(px(220.0))
             .h_full()
             .bg(t.sidebar)
             .border_r_1()
@@ -394,35 +630,185 @@ impl OmniFetchApp {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(div().text_xs().text_color(t.text_muted).child("Paste URL"))
+                            .child(div().text_xs().text_color(t.text_muted).child("Paste"))
                             .child(keycap(t, "⌘V")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(div().text_xs().text_color(t.text_muted).child("Folder"))
+                            .child(keycap(t, "⌘O")),
                     ),
             )
     }
 
+    fn render_url_input_bar(
+        &self,
+        t: ThemeTokens,
+        placeholder: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let display_text = if self.url_input.is_empty() {
+            placeholder.to_string()
+        } else {
+            self.url_input.clone()
+        };
+        let text_color = if self.url_input.is_empty() {
+            t.text_muted
+        } else {
+            t.text
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .id("url-input-box")
+                    .flex_1()
+                    .px_3p5()
+                    .py_2()
+                    .rounded_lg()
+                    .bg(t.surface_raised)
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .text_sm()
+                    .text_color(text_color)
+                    .cursor_text()
+                    .on_click(cx.listener(|this, _, window, _| {
+                        window.focus(&this.focus_handle);
+                    }))
+                    .child(display_text),
+            )
+            .child(
+                choice_chip(t, "paste-input", "Paste", false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.paste_into_input(cx);
+                    },
+                )),
+            )
+            .child(
+                choice_chip(t, "clear-input", "Clear", false).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.url_input.clear();
+                        cx.notify();
+                    },
+                )),
+            )
+    }
+
     fn render_downloads_panel(&self, t: ThemeTokens, cx: &mut Context<Self>) -> impl IntoElement {
+        let visible_tasks: Vec<&TaskRow> = self
+            .tasks
+            .iter()
+            .filter(|row| match self.task_filter {
+                TaskFilterTab::All => true,
+                TaskFilterTab::Active => matches!(
+                    row.state,
+                    TaskState::Queued
+                        | TaskState::Probing
+                        | TaskState::Downloading
+                        | TaskState::PostProcessing
+                ),
+                TaskFilterTab::Completed => row.state == TaskState::Completed,
+                TaskFilterTab::Failed => {
+                    matches!(row.state, TaskState::Failed | TaskState::Cancelled)
+                }
+            })
+            .collect();
+
         div()
             .flex()
             .flex_col()
             .gap_3()
             .flex_1()
             .child(
-                div()
+                card(t)
+                    .p_4()
                     .flex()
-                    .flex_wrap()
-                    .gap_2()
+                    .flex_col()
+                    .gap_3()
+                    .child(self.render_url_input_bar(
+                        t,
+                        "Type or paste URL(s) (HTTP, HLS, DASH, Magnet, FTP, YouTube) and press Enter...",
+                        cx,
+                    ))
                     .child(
-                        choice_chip(t, "paste-dl", "Paste & Download", true).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.enqueue_from_clipboard(cx);
-                            },
-                        )),
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                choice_chip(t, "submit-dl", "Download", true).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.submit_url_input(cx);
+                                    }),
+                                ),
+                            )
+                            .child(
+                                choice_chip(t, "import-file", "Import .txt / .torrent", false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.import_from_file(cx);
+                                    })),
+                            )
+                            .child(
+                                choice_chip(t, "pick-dir", "Choose Folder", false).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.choose_output_folder(cx);
+                                    }),
+                                ),
+                            )
+                            .child(
+                                choice_chip(t, "open-dir", "Open Output", false).on_click(
+                                    cx.listener(|this, _, _, _| {
+                                        open_path_in_os(&this.output_dir);
+                                    }),
+                                ),
+                            ),
                     )
-                    .child(choice_chip(t, "pick-dir", "Choose Folder", false).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.choose_output_folder(cx);
-                        }),
-                    )),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(section_label(t, "CONNECTIONS:"))
+                            .children([1u16, 4, 8, 16].into_iter().map(|n| {
+                                choice_chip(
+                                    t,
+                                    format!("conn-{n}"),
+                                    format!("{n}x"),
+                                    self.connections_max == n,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.connections_max = n;
+                                    cx.notify();
+                                }))
+                            }))
+                            .child(
+                                choice_chip(
+                                    t,
+                                    "opt-extract",
+                                    "Auto-Extract Archive",
+                                    self.auto_extract_archive,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.auto_extract_archive = !this.auto_extract_archive;
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                choice_chip(t, "opt-mp3", "Extract MP3", self.extract_mp3)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.extract_mp3 = !this.extract_mp3;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
             )
             .child(status_banner(
                 t.surface,
@@ -433,22 +819,76 @@ impl OmniFetchApp {
             .child(
                 div()
                     .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .children([
+                                (TaskFilterTab::All, "All"),
+                                (TaskFilterTab::Active, "Active"),
+                                (TaskFilterTab::Completed, "Completed"),
+                                (TaskFilterTab::Failed, "Failed"),
+                            ]
+                            .into_iter()
+                            .map(|(tab, label)| {
+                                choice_chip(
+                                    t,
+                                    format!("filter-{label}"),
+                                    label,
+                                    self.task_filter == tab,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.task_filter = tab;
+                                    cx.notify();
+                                }))
+                            })),
+                    )
+                    .child(
+                        choice_chip(t, "clear-finished", "Clear Finished", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.tasks.retain(|row| {
+                                    !matches!(
+                                        row.state,
+                                        TaskState::Completed
+                                            | TaskState::Failed
+                                            | TaskState::Cancelled
+                                    )
+                                });
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
                     .flex_col()
                     .gap_2()
                     .flex_1()
                     .overflow_hidden()
-                    .children(self.tasks.iter().map(|row| {
+                    .children(visible_tasks.into_iter().map(|row| {
                         let id = row.id;
                         let can_cancel = matches!(
                             row.state,
                             TaskState::Queued | TaskState::Probing | TaskState::Downloading
                         );
+                        let can_retry =
+                            matches!(row.state, TaskState::Failed | TaskState::Cancelled);
+                        let reveal_path = row.output_path.clone();
+
                         render_task_card(
                             t,
                             row,
                             can_cancel,
-                            cx.listener(move |this, _, _, cx| {
-                                this.cancel_task(id, cx);
+                            can_retry,
+                            cx.listener(move |this, _, _, cx| this.cancel_task(id, cx)),
+                            cx.listener(move |this, _, _, cx| this.retry_task(id, cx)),
+                            cx.listener(move |_, _, _, _| {
+                                if let Some(path) = &reveal_path {
+                                    reveal_in_file_manager(path);
+                                }
                             }),
                         )
                     })),
@@ -460,6 +900,12 @@ impl OmniFetchApp {
             .flex()
             .flex_col()
             .gap_4()
+            .child(section_label(t, "WEB-PAGE URL"))
+            .child(self.render_url_input_bar(
+                t,
+                "Type or paste any SSR or CSR web-page URL to scan...",
+                cx,
+            ))
             .child(section_label(t, "RENDER MODE (SSR / CSR)"))
             .child(
                 div()
@@ -523,16 +969,36 @@ impl OmniFetchApp {
                     }),
                 ),
             )
+            .child(section_label(t, "MINIMUM FILE SIZE"))
             .child(
-                choice_chip(
-                    t,
-                    "scan-clipboard",
-                    "Scan Clipboard Page & Bulk Queue",
-                    true,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.scan_page_from_clipboard(cx);
-                })),
+                div().flex().flex_wrap().gap_2().children(
+                    [
+                        (None, "Any Size"),
+                        (Some(100 * 1024), "> 100 KB"),
+                        (Some(1024 * 1024), "> 1 MB"),
+                        (Some(10 * 1024 * 1024), "> 10 MB"),
+                    ]
+                    .into_iter()
+                    .map(|(min_b, label)| {
+                        choice_chip(
+                            t,
+                            format!("size-{label}"),
+                            label,
+                            self.min_bytes_filter == min_b,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.min_bytes_filter = min_b;
+                            cx.notify();
+                        }))
+                    }),
+                ),
+            )
+            .child(
+                choice_chip(t, "scan-submit", "Scan Page & Bulk Queue", true).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.submit_scan(cx);
+                    }),
+                ),
             )
     }
 
@@ -553,7 +1019,7 @@ impl OmniFetchApp {
             .flex_col()
             .gap_3()
             .child(section_label(t, "ENVIRONMENT & SIDECARS"))
-            .child(components::status_banner(
+            .child(status_banner(
                 t.surface_raised,
                 t.border,
                 t.text,
@@ -585,6 +1051,11 @@ impl Render for OmniFetchApp {
         let t = self.theme();
 
         div()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                this.handle_dropped_paths(paths, cx);
+            }))
             .flex()
             .size_full()
             .bg(t.canvas)
@@ -600,11 +1071,15 @@ impl Render for OmniFetchApp {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_task_card(
     t: ThemeTokens,
     row: &TaskRow,
     can_cancel: bool,
+    can_retry: bool,
     on_cancel: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    on_retry: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    on_reveal: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let pct = match row.total_bytes {
         Some(total) if total > 0 => {
@@ -612,15 +1087,23 @@ fn render_task_card(
         }
         _ => 0.0,
     };
+    let done_str = format_bytes(row.downloaded_bytes);
+    let speed_str = format_bytes(row.speed_bytes_per_sec);
+    let eta_str = row
+        .eta_seconds
+        .map(|s| format!("  •  ETA {s}s"))
+        .unwrap_or_default();
+
     let stats_text = match row.total_bytes {
         Some(total) => format!(
-            "{:.1}%  •  {} / {} B  •  {} B/s",
-            pct, row.downloaded_bytes, total, row.speed_bytes_per_sec
+            "{:.1}%  •  {} / {}  •  {}/s{}",
+            pct,
+            done_str,
+            format_bytes(total),
+            speed_str,
+            eta_str
         ),
-        None => format!(
-            "{} B  •  {} B/s",
-            row.downloaded_bytes, row.speed_bytes_per_sec
-        ),
+        None => format!("{done_str}  •  {speed_str}/s"),
     };
 
     let state_color = match row.state {
@@ -629,6 +1112,8 @@ fn render_task_card(
         TaskState::Paused | TaskState::WaitingAuth | TaskState::ExpiredUrl => t.warning,
         _ => t.accent_hover,
     };
+
+    let can_reveal = row.state == TaskState::Completed && row.output_path.is_some();
 
     card(t)
         .p_3p5()
@@ -659,6 +1144,36 @@ fn render_task_card(
                                 .text_color(state_color)
                                 .child(row.state.to_string()),
                         )
+                        .when(can_reveal, |el| {
+                            el.child(
+                                div()
+                                    .id(("reveal", row.id.0.as_u128() as usize))
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(t.accent_soft)
+                                    .text_xs()
+                                    .text_color(t.text)
+                                    .cursor_pointer()
+                                    .on_click(on_reveal)
+                                    .child("Reveal"),
+                            )
+                        })
+                        .when(can_retry, |el| {
+                            el.child(
+                                div()
+                                    .id(("retry", row.id.0.as_u128() as usize))
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(t.warning_soft)
+                                    .text_xs()
+                                    .text_color(t.warning)
+                                    .cursor_pointer()
+                                    .on_click(on_retry)
+                                    .child("Retry"),
+                            )
+                        })
                         .when(can_cancel, |el| {
                             el.child(
                                 div()
@@ -696,6 +1211,41 @@ fn render_task_card(
         })
 }
 
+fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.2} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn open_path_in_os(path: &Path) {
+    let _ = std::fs::create_dir_all(path);
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("explorer").arg(path).spawn();
+}
+
+fn reveal_in_file_manager(path: &Path) {
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open")
+        .args(["-R", &path.to_string_lossy()])
+        .spawn();
+    #[cfg(target_os = "windows")]
+    let _ = std::process::Command::new("explorer")
+        .arg(format!("/select,{}", path.display()))
+        .spawn();
+}
+
 fn default_downloads_dir() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -708,7 +1258,7 @@ fn main() {
     Application::new().run(|cx: &mut App| {
         init_tokio(cx);
 
-        let bounds = Bounds::centered(None, size(px(960.0), px(640.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1020.0), px(700.0)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -720,7 +1270,12 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |_, cx| cx.new(OmniFetchApp::new),
+            |window, cx| {
+                let entity = cx.new(OmniFetchApp::new);
+                let focus = entity.read(cx).focus_handle.clone();
+                window.focus(&focus);
+                entity
+            },
         )
         .expect("failed to open OmniFetch window");
 

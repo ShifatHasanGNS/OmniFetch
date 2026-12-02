@@ -44,6 +44,8 @@ enum Command {
     /// Download multiple URLs concurrently in a bulk queue.
     Bulk {
         urls: Vec<String>,
+        #[arg(long)]
+        input_file: Option<PathBuf>,
         #[arg(long, default_value = "./downloads")]
         output_dir: PathBuf,
         #[arg(long, default_value_t = 8)]
@@ -182,12 +184,22 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             wait_for_tasks(vec![id], rx).await
         }
         Command::Bulk {
-            urls,
+            mut urls,
+            input_file,
             output_dir,
             connections,
         } => {
+            if let Some(path) = input_file {
+                let contents = std::fs::read_to_string(&path)?;
+                for line in contents.lines() {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                        urls.push(trimmed.to_string());
+                    }
+                }
+            }
             if urls.is_empty() {
-                return Err("provide at least one URL for bulk download".into());
+                return Err("provide at least one URL or --input-file for bulk download".into());
             }
             let engine = OmniFetchEngine::new(EngineConfig {
                 default_output_dir: output_dir.clone(),
@@ -267,21 +279,25 @@ async fn wait_for_tasks(
                 println!("[{task_id}] {from} -> {to}");
             }
             EngineEvent::Progress(p) => {
+                let speed = format_bytes(p.speed_bytes_per_second);
+                let done = format_bytes(p.downloaded_bytes);
                 if let Some(total) = p.total_bytes {
                     let pct = if total > 0 {
                         (p.downloaded_bytes as f64 / total as f64) * 100.0
                     } else {
                         0.0
                     };
+                    let total_str = format_bytes(total);
+                    let eta_str = p
+                        .eta_seconds
+                        .map(|s| format!(" • ETA {s}s"))
+                        .unwrap_or_default();
                     print!(
-                        "\r[{}] {:.1}% ({}/{} bytes, {} B/s)   ",
-                        p.task_id, pct, p.downloaded_bytes, total, p.speed_bytes_per_second
+                        "\r[{}] {pct:.1}% ({done} / {total_str} • {speed}/s{eta_str})   ",
+                        p.task_id
                     );
                 } else {
-                    print!(
-                        "\r[{}] {} bytes ({} B/s)   ",
-                        p.task_id, p.downloaded_bytes, p.speed_bytes_per_second
-                    );
+                    print!("\r[{}] {done} ({speed}/s)   ", p.task_id);
                 }
             }
             EngineEvent::Completed {
@@ -326,6 +342,22 @@ async fn wait_for_tasks(
         Err("one or more tasks failed".into())
     } else {
         Ok(())
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.2} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{bytes} B")
     }
 }
 
