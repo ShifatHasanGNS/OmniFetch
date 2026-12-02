@@ -65,3 +65,20 @@
 ## Phase 5: Consumers (After Engine Sign-Off)
 - [x] **5.1 Terminal CLI (`apps/cli` / `omnifetch`)** — `download`, `bulk`, `scan` (SSR/CSR + selective filtering), and `check` diagnostics
 - [x] **5.2 GPUI Desktop App (`apps/desktop`)** for macOS Apple Silicon & Windows 11 (`GlobalTokio` + `flume`)
+
+## Phase 6: Remaining Engine, Auth & Ecosystem Milestones
+- [ ] **6.1 Remaining Protocols, Archives & Live Streams**
+  - [ ] SFTP (`russh` + `russh-sftp`) in `omnifetch-http`
+  - [ ] Optional `zig c++` `libunrar` static build for RAR5 in `omnifetch-convert`
+  - [ ] Live HLS/DASH sliding-window polling & RTMP/RTSP graceful recording in `omnifetch-stream`
+  - [ ] Debrid REST unrestricting (Real-Debrid, AllDebrid, Premiumize)
+- [ ] **6.2 Native Extractors & Browser Auth**
+  - [ ] Native GitHub Releases & Reddit JSON extractors + `gallery-dl` bridge in `omnifetch-extractor`
+  - [ ] `rookie` browser cookie import (macOS & Windows 11)
+  - [ ] `yt-dlp` EJS / PO-Token / `curl_cffi` diagnostics in `omnifetch check`
+- [ ] **6.3 Scheduler, Native Messaging & Browser Extension**
+  - [ ] Time-windowed scheduler & post-queue OS power hooks (`pmset` / `SetSuspendState`) in `omnifetch-engine`
+  - [ ] Native Messaging host (`stdin`/`stdout` length-prefixed JSON) + Chrome/Firefox/Edge extension (handoff + `blob:`/MSE stream capture)
+- [ ] **6.4 GPUI Desktop Polish & Release Packaging**
+  - [ ] URL input bar, pause/resume/cancel controls, visual progress bars, settings & cookie panel
+  - [ ] macOS `.app`/`.dmg` (`Info.plist`, `.icns`) & Windows 11 installer (`installer.iss`)
