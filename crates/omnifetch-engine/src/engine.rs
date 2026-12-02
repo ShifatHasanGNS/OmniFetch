@@ -7,7 +7,9 @@ use omnifetch_core::{
     ContentFilter, Converter, DownloadKind, DownloadRequest, Downloader, EngineEvent,
     MediaExtractor, OmniError, PageScanMode, PageScanner, TaskId, TaskState,
 };
-use omnifetch_extractor::YtDlpExtractor;
+use omnifetch_extractor::{
+    GalleryDlExtractor, GitHubReleaseExtractor, RedditExtractor, YtDlpExtractor,
+};
 use omnifetch_http::HttpDownloader;
 use omnifetch_scraper::OmniPageScanner;
 use omnifetch_storage::StateStore;
@@ -52,6 +54,9 @@ struct EngineInner {
     torrent: TorrentDownloader,
     scraper: OmniPageScanner,
     ytdlp: YtDlpExtractor,
+    gallery_dl: GalleryDlExtractor,
+    github: GitHubReleaseExtractor,
+    reddit: RedditExtractor,
     converter: OmniConverter,
     semaphore: Arc<Semaphore>,
     tasks: Mutex<HashMap<TaskId, TaskEntry>>,
@@ -86,6 +91,9 @@ impl OmniFetchEngine {
             torrent: TorrentDownloader::new(),
             scraper: OmniPageScanner::new(),
             ytdlp,
+            gallery_dl: GalleryDlExtractor::new(config.default_output_dir.clone()),
+            github: GitHubReleaseExtractor::new(config.default_output_dir.clone()),
+            reddit: RedditExtractor::new(config.default_output_dir.clone()),
             converter: OmniConverter::new(config.ffmpeg_path.clone()),
             semaphore: Arc::new(Semaphore::new(max_tasks)),
             tasks: Mutex::new(HashMap::new()),
@@ -307,10 +315,15 @@ impl OmniFetchEngine {
         request: &DownloadRequest,
         tx: flume::Sender<EngineEvent>,
     ) -> Result<omnifetch_core::DownloadOutcome, OmniError> {
-        let kind = request
-            .kind_hint
-            .clone()
-            .unwrap_or_else(|| classify_url(&request.url, &self.inner.ytdlp));
+        let kind = request.kind_hint.clone().unwrap_or_else(|| {
+            classify_url(
+                &request.url,
+                &self.inner.ytdlp,
+                &self.inner.gallery_dl,
+                &self.inner.github,
+                &self.inner.reddit,
+            )
+        });
 
         match kind {
             DownloadKind::Torrent | DownloadKind::Magnet => {
@@ -320,7 +333,15 @@ impl OmniFetchEngine {
                 self.inner.stream.download(task_id, request, tx).await
             }
             DownloadKind::PlatformMedia => {
-                let extracted = self.inner.ytdlp.extract(&request.url).await?;
+                let extracted = if self.inner.github.can_extract(&request.url) {
+                    self.inner.github.extract(&request.url).await?
+                } else if self.inner.reddit.can_extract(&request.url) {
+                    self.inner.reddit.extract(&request.url).await?
+                } else if self.inner.gallery_dl.can_extract(&request.url) {
+                    self.inner.gallery_dl.extract(&request.url).await?
+                } else {
+                    self.inner.ytdlp.extract(&request.url).await?
+                };
                 let first =
                     extracted
                         .into_iter()
@@ -395,7 +416,13 @@ impl OmniFetchEngine {
     }
 }
 
-fn classify_url(url: &str, ytdlp: &YtDlpExtractor) -> DownloadKind {
+fn classify_url(
+    url: &str,
+    ytdlp: &YtDlpExtractor,
+    gallery_dl: &GalleryDlExtractor,
+    github: &GitHubReleaseExtractor,
+    reddit: &RedditExtractor,
+) -> DownloadKind {
     let lower = url.to_ascii_lowercase();
     if lower.starts_with("magnet:") {
         DownloadKind::Magnet
@@ -405,7 +432,11 @@ fn classify_url(url: &str, ytdlp: &YtDlpExtractor) -> DownloadKind {
         DownloadKind::Hls
     } else if lower.contains(".mpd") {
         DownloadKind::Dash
-    } else if ytdlp.can_extract(url) {
+    } else if github.can_extract(url)
+        || reddit.can_extract(url)
+        || gallery_dl.can_extract(url)
+        || ytdlp.can_extract(url)
+    {
         DownloadKind::PlatformMedia
     } else {
         DownloadKind::Direct

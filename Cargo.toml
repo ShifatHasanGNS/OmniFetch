@@ -53,8 +53,9 @@ omnifetch-stream = { path = "crates/omnifetch-stream" }
 omnifetch-torrent = { path = "crates/omnifetch-torrent" }
 quick-xml = { version = "0.37", features = ["serialize"] }
 regex = "1.11"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "gzip", "brotli", "zstd", "socks", "stream", "cookies"] }
-rusqlite = { version = "0.35", features = ["bundled"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "gzip", "brotli", "zstd", "socks", "stream", "cookies", "json"] }
+rookie = "0.5"
+rusqlite = { version = "0.31", features = ["bundled"] }
 russh = "0.52"
 russh-sftp = "2.1"
 scraper = "0.22"

@@ -1,4 +1,17 @@
-/// Single cookie entry parsed from a Netscape `cookies.txt` file.
+use omnifetch_core::OmniError;
+
+/// Supported local browsers for cookie extraction via `rookie`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowserKind {
+    Chrome,
+    Firefox,
+    Brave,
+    Edge,
+    #[cfg(target_os = "macos")]
+    Safari,
+}
+
+/// Single cookie entry parsed from a Netscape `cookies.txt` file or browser store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NetscapeCookie {
     pub domain: String,
@@ -6,6 +19,35 @@ pub struct NetscapeCookie {
     pub secure: bool,
     pub name: String,
     pub value: String,
+}
+
+/// Imports live session cookies from an installed browser on macOS or Windows 11.
+pub fn import_browser_cookies(
+    browser: BrowserKind,
+    domains: Option<Vec<String>>,
+) -> Result<Vec<NetscapeCookie>, OmniError> {
+    let raw = match browser {
+        BrowserKind::Chrome => rookie::chrome(domains),
+        BrowserKind::Firefox => rookie::firefox(domains),
+        BrowserKind::Brave => rookie::brave(domains),
+        BrowserKind::Edge => rookie::edge(domains),
+        #[cfg(target_os = "macos")]
+        BrowserKind::Safari => rookie::safari(domains),
+    }
+    .map_err(|err| OmniError::AuthRequired {
+        reason: format!("failed to extract {browser:?} cookies: {err}"),
+    })?;
+
+    Ok(raw
+        .into_iter()
+        .map(|c| NetscapeCookie {
+            domain: c.domain,
+            path: c.path,
+            secure: c.secure,
+            name: c.name,
+            value: c.value,
+        })
+        .collect())
 }
 
 /// Parses Netscape HTTP Cookie File format (`cookies.txt`).

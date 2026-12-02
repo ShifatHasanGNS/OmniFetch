@@ -9,7 +9,7 @@ use omnifetch_core::{
     PostProcessStep, TaskId,
 };
 use omnifetch_engine::{EngineConfig, OmniFetchEngine};
-use omnifetch_extractor::YtDlpExtractor;
+use omnifetch_extractor::{GalleryDlExtractor, YtDlpExtractor};
 use omnifetch_scraper::discover_chromium_binary;
 
 #[derive(Debug, Parser)]
@@ -363,18 +363,44 @@ fn format_bytes(bytes: u64) -> String {
 
 fn run_diagnostics() {
     match FfmpegSidecar::discover(None) {
-        Ok(ff) => println!("ffmpeg:   OK ({})", ff.executable().display()),
-        Err(e) => println!("ffmpeg:   MISSING ({e})"),
+        Ok(ff) => println!("ffmpeg:     OK ({})", ff.executable().display()),
+        Err(e) => println!("ffmpeg:     MISSING ({e})"),
     }
     let ytdlp = YtDlpExtractor::new(PathBuf::from("."));
     match ytdlp.discover_binary() {
-        Ok(path) => println!("yt-dlp:   OK ({})", path.display()),
-        Err(e) => println!("yt-dlp:   MISSING ({e})"),
+        Ok(path) => println!("yt-dlp:     OK ({})", path.display()),
+        Err(e) => println!("yt-dlp:     MISSING ({e})"),
+    }
+    let gallery = GalleryDlExtractor::new(PathBuf::from("."));
+    match gallery.discover_binary() {
+        Ok(path) => println!("gallery-dl: OK ({})", path.display()),
+        Err(e) => println!("gallery-dl: MISSING ({e})"),
     }
     match discover_chromium_binary() {
-        Ok(path) => println!("chromium: OK ({})", path.display()),
-        Err(e) => println!("chromium: MISSING ({e})"),
+        Ok(path) => println!("chromium:   OK ({})", path.display()),
+        Err(e) => println!("chromium:   MISSING ({e})"),
     }
+    let js_runtime = ["deno", "node", "bun"]
+        .into_iter()
+        .find(|bin| which_in_path(bin).is_some());
+    match js_runtime {
+        Some(rt) => println!("js-runtime: OK ({rt} — supports yt-dlp EJS n-challenge)"),
+        None => {
+            println!("js-runtime: MISSING (install `deno` or `node` for YouTube EJS n-challenge)")
+        }
+    }
+}
+
+fn which_in_path(bin: &str) -> Option<PathBuf> {
+    let exe = if cfg!(windows) {
+        format!("{bin}.exe")
+    } else {
+        bin.to_string()
+    };
+    let path_var = std::env::var_os("PATH")?;
+    std::env::split_paths(&path_var)
+        .map(|d| d.join(&exe))
+        .find(|p| p.is_file())
 }
 
 #[cfg(test)]

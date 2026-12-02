@@ -72,10 +72,10 @@
   - [ ] Optional `zig c++` `libunrar` static build for RAR5 in `omnifetch-convert` (deferred)
   - [x] Live HLS sliding-window polling & RTMP/RTSP graceful recording in `omnifetch-stream`
   - [x] Debrid REST unrestricting (Real-Debrid, AllDebrid, Premiumize) in `omnifetch-http`
-- [ ] **6.2 Native Extractors & Browser Auth**
-  - [ ] Native GitHub Releases & Reddit JSON extractors + `gallery-dl` bridge in `omnifetch-extractor`
-  - [ ] `rookie` browser cookie import (macOS & Windows 11)
-  - [ ] `yt-dlp` EJS / PO-Token / `curl_cffi` diagnostics in `omnifetch check`
+- [x] **6.2 Native Extractors & Browser Auth**
+  - [x] Native GitHub Releases & Reddit JSON extractors + `gallery-dl` bridge in `omnifetch-extractor`
+  - [x] `rookie` browser cookie import (macOS & Windows 11)
+  - [x] `yt-dlp` EJS JS-runtime (`deno`/`node`/`bun`) & `gallery-dl` diagnostics in `omnifetch check`
 - [ ] **6.3 Scheduler, Native Messaging & Browser Extension**
   - [ ] Time-windowed scheduler & post-queue OS power hooks (`pmset` / `SetSuspendState`) in `omnifetch-engine`
   - [ ] Native Messaging host (`stdin`/`stdout` length-prefixed JSON) + Chrome/Firefox/Edge extension (handoff + `blob:`/MSE stream capture)
