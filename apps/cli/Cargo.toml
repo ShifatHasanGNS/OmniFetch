@@ -1,0 +1,19 @@
+[package]
+name = "omnifetch-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "omnifetch"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+flume = { workspace = true }
+omnifetch-convert = { workspace = true }
+omnifetch-core = { workspace = true }
+omnifetch-engine = { workspace = true }
+omnifetch-extractor = { workspace = true }
+omnifetch-scraper = { workspace = true }
+tokio = { workspace = true }

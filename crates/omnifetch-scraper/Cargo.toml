@@ -1,0 +1,20 @@
+[package]
+name = "omnifetch-scraper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+chromiumoxide = { workspace = true }
+flume = { workspace = true }
+futures-util = { workspace = true }
+omnifetch-core = { workspace = true }
+regex = { workspace = true }
+reqwest = { workspace = true }
+scraper = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+axum = "0.8"

@@ -1,0 +1,24 @@
+[package]
+name = "omnifetch-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+flume = { workspace = true }
+keepawake = { workspace = true }
+omnifetch-convert = { workspace = true }
+omnifetch-core = { workspace = true }
+omnifetch-extractor = { workspace = true }
+omnifetch-http = { workspace = true }
+omnifetch-scraper = { workspace = true }
+omnifetch-storage = { workspace = true }
+omnifetch-stream = { workspace = true }
+omnifetch-torrent = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+axum = "0.8"
+sha2 = { workspace = true }
+hex = { workspace = true }
+tempfile = "3.15"

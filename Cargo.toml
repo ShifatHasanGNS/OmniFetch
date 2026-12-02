@@ -1,0 +1,71 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/omnifetch-core",
+    "crates/omnifetch-storage",
+    "crates/omnifetch-http",
+    "crates/omnifetch-convert",
+    "crates/omnifetch-stream",
+    "crates/omnifetch-torrent",
+    "crates/omnifetch-scraper",
+    "crates/omnifetch-extractor",
+    "crates/omnifetch-engine",
+    "apps/cli",
+    "apps/desktop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+aes = "0.8"
+async-trait = "0.1"
+base64 = "0.22"
+blake3 = "1.8"
+bytes = "1.10"
+cbc = "0.1"
+chromiumoxide = { version = "0.7", default-features = false, features = ["tokio-runtime"] }
+clap = { version = "4.5", features = ["derive"] }
+crc32fast = "1.4"
+ctr = "0.9"
+dash-mpd = { version = "0.18", default-features = false }
+digest = "0.10"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+flume = "0.11"
+fs4 = "0.13"
+futures-util = "0.3"
+hex = "0.4"
+image = "0.25"
+keepawake = "0.6"
+librqbit = "8.1"
+m3u8-rs = "6.0"
+md-5 = "0.10"
+omnifetch-convert = { path = "crates/omnifetch-convert" }
+omnifetch-core = { path = "crates/omnifetch-core" }
+omnifetch-engine = { path = "crates/omnifetch-engine" }
+omnifetch-extractor = { path = "crates/omnifetch-extractor" }
+omnifetch-http = { path = "crates/omnifetch-http" }
+omnifetch-scraper = { path = "crates/omnifetch-scraper" }
+omnifetch-storage = { path = "crates/omnifetch-storage" }
+omnifetch-stream = { path = "crates/omnifetch-stream" }
+omnifetch-torrent = { path = "crates/omnifetch-torrent" }
+quick-xml = { version = "0.37", features = ["serialize"] }
+regex = "1.11"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "gzip", "brotli", "zstd", "socks", "stream", "cookies"] }
+rusqlite = { version = "0.35", features = ["bundled"] }
+scraper = "0.22"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sevenz-rust = "0.6"
+sha1 = "0.10"
+sha2 = "0.10"
+tar = "0.4"
+thiserror = "2.0"
+tokio = { version = "1.44", features = ["full"] }
+url = { version = "2.5", features = ["serde"] }
+uuid = { version = "1.16", features = ["v4", "serde"] }
+xz2 = "0.1"
+zip = { version = "2.2", default-features = false, features = ["deflate", "zstd", "bzip2"] }
+zstd = "0.13"

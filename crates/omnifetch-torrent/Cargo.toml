@@ -1,0 +1,15 @@
+[package]
+name = "omnifetch-torrent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+flume = { workspace = true }
+librqbit = { workspace = true }
+omnifetch-core = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3.15"

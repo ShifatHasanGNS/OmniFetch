@@ -1,0 +1,26 @@
+[package]
+name = "omnifetch-http"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aes = { workspace = true }
+async-trait = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+cbc = { workspace = true }
+ctr = { workspace = true }
+flume = { workspace = true }
+futures-util = { workspace = true }
+omnifetch-core = { workspace = true }
+omnifetch-storage = { workspace = true }
+quick-xml = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+axum = "0.8"
+tempfile = "3.15"
