@@ -79,6 +79,6 @@
 - [x] **6.3 Scheduler, Native Messaging & Browser Extension**
   - [x] Time-windowed scheduler & post-queue OS power hooks (`pmset` / `SetSuspendState`) in `omnifetch-engine`
   - [x] Native Messaging host (`omnifetch native-host` `stdin`/`stdout` length-prefixed JSON) + Chrome/Edge/Firefox MV3 extension (`extensions/browser/`)
-- [ ] **6.4 GPUI Desktop Polish & Release Packaging**
-  - [ ] URL input bar, pause/resume/cancel controls, visual progress bars, settings & cookie panel
-  - [ ] macOS `.app`/`.dmg` (`Info.plist`, `.icns`) & Windows 11 installer (`installer.iss`)
+- [x] **6.4 GPUI Desktop Polish & Release Packaging**
+  - [x] URL input bar, pause/resume/cancel/retry controls, visual progress bars, settings & cookie panel (`rookie` + `cookies.txt` + companion RPC toggle)
+  - [x] macOS `.app`/`.dmg` (`Info.plist`) & Windows 11 installer (`installer.iss`) + `release.yml` packaging

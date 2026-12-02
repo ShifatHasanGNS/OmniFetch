@@ -5920,6 +5920,7 @@ dependencies = [
  "omnifetch-scraper",
  "rfd",
  "tokio",
+ "url",
 ]
 
 [[package]]

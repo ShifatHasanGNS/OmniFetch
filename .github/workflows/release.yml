@@ -41,27 +41,35 @@ jobs:
       - name: Build release binaries
         run: cargo build --release -p omnifetch-cli -p omnifetch-desktop
 
-      - name: Package macOS tar.gz
+      - name: Package macOS .app and .dmg
         if: matrix.platform == 'macos'
         shell: bash
         run: |
-          mkdir -p dist/omnifetch-macos-arm64
-          cp target/release/omnifetch dist/omnifetch-macos-arm64/
-          cp target/release/omnifetch-desktop dist/omnifetch-macos-arm64/
-          tar -czf dist/omnifetch-macos-arm64.tar.gz -C dist omnifetch-macos-arm64
+          mkdir -p dist/OmniFetch.app/Contents/MacOS
+          mkdir -p dist/OmniFetch.app/Contents/Resources
+          cp target/release/omnifetch-desktop dist/OmniFetch.app/Contents/MacOS/omnifetch-desktop
+          cp target/release/omnifetch dist/OmniFetch.app/Contents/MacOS/omnifetch
+          cp apps/desktop/Info.plist dist/OmniFetch.app/Contents/Info.plist
+          codesign --force --deep --sign - dist/OmniFetch.app
+          hdiutil create -volname "OmniFetch" -srcfolder dist/OmniFetch.app -ov -format UDZO dist/OmniFetch-macos-arm64.dmg
 
-      - name: Package Windows zip
+      - name: Package Windows .zip and installer
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist/omnifetch-windows-x64 | Out-Null
-          Copy-Item target/release/omnifetch.exe dist/omnifetch-windows-x64/
-          Copy-Item target/release/omnifetch-desktop.exe dist/omnifetch-windows-x64/
-          Compress-Archive -Path dist/omnifetch-windows-x64/* -DestinationPath dist/omnifetch-windows-x64.zip -Force
+          New-Item -ItemType Directory -Force -Path dist/OmniFetch | Out-Null
+          Copy-Item target/release/omnifetch-desktop.exe dist/OmniFetch/OmniFetch.exe
+          Copy-Item target/release/omnifetch.exe dist/OmniFetch/omnifetch.exe
+          Compress-Archive -Path dist/OmniFetch/* -DestinationPath dist/OmniFetch-windows-x64.zip -Force
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (Test-Path $iscc) {
+            & $iscc apps/desktop/windows/installer.iss
+          }
 
       - name: Upload Release Assets
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/omnifetch-macos-arm64.tar.gz
-            dist/omnifetch-windows-x64.zip
+            dist/OmniFetch-macos-arm64.dmg
+            dist/OmniFetch-windows-x64.zip
+            dist/OmniFetch-windows-x64-setup.exe

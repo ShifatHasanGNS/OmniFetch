@@ -18,3 +18,4 @@ omnifetch-extractor = { workspace = true }
 omnifetch-scraper = { workspace = true }
 rfd = "0.15"
 tokio = { workspace = true }
+url = { workspace = true }

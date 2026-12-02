@@ -21,8 +21,11 @@ use omnifetch_core::{
     ContentFilter, DownloadRequest, EngineEvent, MediaCategory, PageScanMode, PostProcessStep,
     TaskId, TaskState,
 };
-use omnifetch_engine::{EngineConfig, OmniFetchEngine};
-use omnifetch_extractor::YtDlpExtractor;
+use omnifetch_engine::{EngineConfig, OmniFetchEngine, start_rpc_server};
+use omnifetch_extractor::{
+    BrowserKind, NetscapeCookie, YtDlpExtractor, build_cookie_header, import_browser_cookies,
+    parse_netscape_cookies,
+};
 use omnifetch_scraper::discover_chromium_binary;
 use theme::ThemeTokens;
 use tokio_bridge::{Tokio, init_tokio};
@@ -31,6 +34,7 @@ use tokio_bridge::{Tokio, init_tokio};
 enum NavTab {
     Downloads,
     PageScanner,
+    Settings,
     Diagnostics,
 }
 
@@ -70,6 +74,9 @@ struct OmniFetchApp {
     scan_mode: PageScanMode,
     selected_category: MediaCategory,
     min_bytes_filter: Option<u64>,
+    imported_cookies: Vec<NetscapeCookie>,
+    rpc_server_addr: Option<String>,
+    rpc_handle: Option<tokio::task::JoinHandle<()>>,
     tasks: Vec<TaskRow>,
     status_line: String,
 }
@@ -108,6 +115,9 @@ impl OmniFetchApp {
             scan_mode: PageScanMode::Auto,
             selected_category: MediaCategory::All,
             min_bytes_filter: None,
+            imported_cookies: Vec::new(),
+            rpc_server_addr: None,
+            rpc_handle: None,
             tasks: Vec::new(),
             status_line: "Type or paste URL(s), drop a .torrent/.txt file, or scan a web page."
                 .into(),
@@ -349,19 +359,29 @@ impl OmniFetchApp {
 
         let output_dir = self.output_dir.clone();
         let connections_max = self.connections_max;
+        let cookies = &self.imported_cookies;
         let requests: Vec<DownloadRequest> = urls
             .iter()
-            .map(|url| DownloadRequest {
-                url: url.clone(),
-                output_dir: output_dir.clone(),
-                filename_override: None,
-                kind_hint: None,
-                headers: BTreeMap::new(),
-                proxy_url: None,
-                connections_max,
-                speed_limit_bytes_per_second: None,
-                post_process: post_process.clone(),
-                content_filter: None,
+            .map(|url| {
+                let mut headers = BTreeMap::new();
+                if let Ok(parsed) = url::Url::parse(url)
+                    && let Some(host) = parsed.host_str()
+                    && let Some(cookie_hdr) = build_cookie_header(cookies, host)
+                {
+                    headers.insert("Cookie".into(), cookie_hdr);
+                }
+                DownloadRequest {
+                    url: url.clone(),
+                    output_dir: output_dir.clone(),
+                    filename_override: None,
+                    kind_hint: None,
+                    headers,
+                    proxy_url: None,
+                    connections_max,
+                    speed_limit_bytes_per_second: None,
+                    post_process: post_process.clone(),
+                    content_filter: None,
+                }
             })
             .collect();
 
@@ -496,6 +516,94 @@ impl OmniFetchApp {
         .detach();
     }
 
+    fn pause_task(&mut self, task_id: TaskId, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let task = Tokio::spawn(cx, async move { engine.pause(task_id).await });
+        cx.spawn(async move |this, cx| {
+            let _ = task.await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    fn resume_task(&mut self, task_id: TaskId, cx: &mut Context<Self>) {
+        let engine = self.engine.clone();
+        let task = Tokio::spawn(cx, async move { engine.resume(task_id).await });
+        cx.spawn(async move |this, cx| {
+            let _ = task.await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+
+    fn import_cookies_from_browser(&mut self, browser: BrowserKind, cx: &mut Context<Self>) {
+        match import_browser_cookies(browser, None) {
+            Ok(cookies) => {
+                let count = cookies.len();
+                self.imported_cookies = cookies;
+                self.status_line = format!("Imported {count} cookie(s) from {browser:?}.");
+            }
+            Err(err) => {
+                self.status_line = format!("Cookie import failed: {err}");
+            }
+        }
+        cx.notify();
+    }
+
+    fn load_cookies_txt(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Cookies File", &["txt"])
+            .pick_file()
+        else {
+            return;
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(raw) => {
+                let parsed = parse_netscape_cookies(&raw);
+                let count = parsed.len();
+                self.imported_cookies = parsed;
+                self.status_line = format!("Loaded {count} cookie(s) from {}.", path.display());
+            }
+            Err(err) => {
+                self.status_line = format!("Failed to read {}: {err}", path.display());
+            }
+        }
+        cx.notify();
+    }
+
+    fn toggle_rpc_server(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.rpc_handle.take() {
+            handle.abort();
+            self.rpc_server_addr = None;
+            self.status_line = "Stopped companion RPC server.".into();
+            cx.notify();
+            return;
+        }
+
+        let engine = self.engine.clone();
+        let addr: std::net::SocketAddr = "127.0.0.1:6801".parse().expect("valid addr");
+        let task = Tokio::spawn(
+            cx,
+            async move { start_rpc_server(engine, addr, None).await },
+        );
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |app, cx| {
+                match res {
+                    Ok(Ok((bound, handle))) => {
+                        app.rpc_server_addr = Some(bound.to_string());
+                        app.rpc_handle = Some(handle);
+                        app.status_line = format!("Companion RPC listening on http://{bound}");
+                    }
+                    Ok(Err(err)) => app.status_line = format!("RPC failed: {err}"),
+                    Err(err) => app.status_line = format!("RPC task error: {err}"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn retry_task(&mut self, task_id: TaskId, cx: &mut Context<Self>) {
         let Some(row) = self.tasks.iter().find(|t| t.id == task_id).cloned() else {
             return;
@@ -586,6 +694,18 @@ impl OmniFetchApp {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.active_tab = NavTab::PageScanner;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        choice_chip(
+                            t,
+                            "nav-settings",
+                            "Settings & Auth",
+                            self.active_tab == NavTab::Settings,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.active_tab = NavTab::Settings;
                             cx.notify();
                         })),
                     )
@@ -870,9 +990,17 @@ impl OmniFetchApp {
                     .overflow_hidden()
                     .children(visible_tasks.into_iter().map(|row| {
                         let id = row.id;
-                        let can_cancel = matches!(
+                        let can_pause = matches!(
                             row.state,
                             TaskState::Queued | TaskState::Probing | TaskState::Downloading
+                        );
+                        let can_resume = row.state == TaskState::Paused;
+                        let can_cancel = matches!(
+                            row.state,
+                            TaskState::Queued
+                                | TaskState::Probing
+                                | TaskState::Downloading
+                                | TaskState::Paused
                         );
                         let can_retry =
                             matches!(row.state, TaskState::Failed | TaskState::Cancelled);
@@ -881,8 +1009,12 @@ impl OmniFetchApp {
                         render_task_card(
                             t,
                             row,
+                            can_pause,
+                            can_resume,
                             can_cancel,
                             can_retry,
+                            cx.listener(move |this, _, _, cx| this.pause_task(id, cx)),
+                            cx.listener(move |this, _, _, cx| this.resume_task(id, cx)),
                             cx.listener(move |this, _, _, cx| this.cancel_task(id, cx)),
                             cx.listener(move |this, _, _, cx| this.retry_task(id, cx)),
                             cx.listener(move |_, _, _, _| {
@@ -1002,6 +1134,74 @@ impl OmniFetchApp {
             )
     }
 
+    fn render_settings_panel(&self, t: ThemeTokens, cx: &mut Context<Self>) -> impl IntoElement {
+        let rpc_label = match &self.rpc_server_addr {
+            Some(addr) => format!("Stop Companion RPC ({addr})"),
+            None => "Start Companion RPC (127.0.0.1:6801)".to_string(),
+        };
+
+        card(t)
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(section_label(t, "BROWSER COOKIES & AUTH"))
+            .child(status_banner(
+                t.surface_raised,
+                t.border,
+                t.text_muted,
+                format!("Loaded cookies in memory: {}", self.imported_cookies.len()),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        choice_chip(t, "cookie-chrome", "Import Chrome", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.import_cookies_from_browser(BrowserKind::Chrome, cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        choice_chip(t, "cookie-firefox", "Import Firefox", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.import_cookies_from_browser(BrowserKind::Firefox, cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        choice_chip(t, "cookie-brave", "Import Brave", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.import_cookies_from_browser(BrowserKind::Brave, cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        choice_chip(t, "cookie-edge", "Import Edge", false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.import_cookies_from_browser(BrowserKind::Edge, cx);
+                            },
+                        )),
+                    )
+                    .child(
+                        choice_chip(t, "cookie-txt", "Load cookies.txt", false).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.load_cookies_txt(cx);
+                            }),
+                        ),
+                    ),
+            )
+            .child(section_label(t, "BROWSER EXTENSION COMPANION RPC"))
+            .child(
+                choice_chip(t, "toggle-rpc", rpc_label, self.rpc_server_addr.is_some()).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_rpc_server(cx);
+                    }),
+                ),
+            )
+    }
+
     fn render_diagnostics_panel(&self, t: ThemeTokens) -> impl IntoElement {
         let ffmpeg_status = FfmpegSidecar::discover(None)
             .map(|f| format!("OK ({})", f.executable().display()))
@@ -1065,6 +1265,7 @@ impl Render for OmniFetchApp {
                 match self.active_tab {
                     NavTab::Downloads => self.render_downloads_panel(t, cx).into_any_element(),
                     NavTab::PageScanner => self.render_scanner_panel(t, cx).into_any_element(),
+                    NavTab::Settings => self.render_settings_panel(t, cx).into_any_element(),
                     NavTab::Diagnostics => self.render_diagnostics_panel(t).into_any_element(),
                 },
             ))
@@ -1075,8 +1276,12 @@ impl Render for OmniFetchApp {
 fn render_task_card(
     t: ThemeTokens,
     row: &TaskRow,
+    can_pause: bool,
+    can_resume: bool,
     can_cancel: bool,
     can_retry: bool,
+    on_pause: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    on_resume: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     on_cancel: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     on_retry: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     on_reveal: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
@@ -1172,6 +1377,36 @@ fn render_task_card(
                                     .cursor_pointer()
                                     .on_click(on_retry)
                                     .child("Retry"),
+                            )
+                        })
+                        .when(can_pause, |el| {
+                            el.child(
+                                div()
+                                    .id(("pause", row.id.0.as_u128() as usize))
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(t.warning_soft)
+                                    .text_xs()
+                                    .text_color(t.warning)
+                                    .cursor_pointer()
+                                    .on_click(on_pause)
+                                    .child("Pause"),
+                            )
+                        })
+                        .when(can_resume, |el| {
+                            el.child(
+                                div()
+                                    .id(("resume", row.id.0.as_u128() as usize))
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(t.success_soft)
+                                    .text_xs()
+                                    .text_color(t.success)
+                                    .cursor_pointer()
+                                    .on_click(on_resume)
+                                    .child("Resume"),
                             )
                         })
                         .when(can_cancel, |el| {

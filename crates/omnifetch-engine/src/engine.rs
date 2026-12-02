@@ -44,6 +44,7 @@ impl Default for EngineConfig {
 
 struct TaskEntry {
     state: TaskState,
+    request: DownloadRequest,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -144,6 +145,7 @@ impl OmniFetchEngine {
                 task_id,
                 TaskEntry {
                     state: TaskState::Queued,
+                    request: request.clone(),
                     handle: None,
                 },
             );
@@ -240,6 +242,71 @@ impl OmniFetchEngine {
 
         if let Some(h) = handle {
             h.abort();
+        }
+        Ok(())
+    }
+
+    /// Pauses an active or queued task while preserving `.omnifetch.part` and SQLite segments.
+    pub async fn pause(&self, task_id: TaskId) -> Result<(), OmniError> {
+        let handle = {
+            let mut tasks = self
+                .inner
+                .tasks
+                .lock()
+                .map_err(|_| OmniError::Storage("engine task table mutex poisoned".into()))?;
+            let entry = tasks
+                .get_mut(&task_id)
+                .ok_or_else(|| OmniError::InvalidInput {
+                    reason: format!("unknown task_id {task_id}"),
+                })?;
+            let prev = entry.state;
+            entry.state.transition(TaskState::Paused)?;
+            self.broadcast(EngineEvent::StateChanged {
+                task_id,
+                from: prev,
+                to: TaskState::Paused,
+            });
+            entry.handle.take()
+        };
+
+        if let Some(h) = handle {
+            h.abort();
+        }
+        Ok(())
+    }
+
+    /// Resumes a paused task from persisted segments and `.omnifetch.part` state.
+    pub async fn resume(&self, task_id: TaskId) -> Result<(), OmniError> {
+        let request = {
+            let mut tasks = self
+                .inner
+                .tasks
+                .lock()
+                .map_err(|_| OmniError::Storage("engine task table mutex poisoned".into()))?;
+            let entry = tasks
+                .get_mut(&task_id)
+                .ok_or_else(|| OmniError::InvalidInput {
+                    reason: format!("unknown task_id {task_id}"),
+                })?;
+            let prev = entry.state;
+            entry.state.transition(TaskState::Queued)?;
+            self.broadcast(EngineEvent::StateChanged {
+                task_id,
+                from: prev,
+                to: TaskState::Queued,
+            });
+            entry.request.clone()
+        };
+
+        let engine = self.clone();
+        let handle = tokio::spawn(async move {
+            engine.run_task(task_id, request).await;
+        });
+
+        if let Ok(mut tasks) = self.inner.tasks.lock()
+            && let Some(entry) = tasks.get_mut(&task_id)
+        {
+            entry.handle = Some(handle);
         }
         Ok(())
     }
