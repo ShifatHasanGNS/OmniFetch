@@ -12,6 +12,7 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::dash::download_dash;
 use crate::hls::download_hls;
+use crate::live::{record_live_hls, record_rtmp_rtsp};
 
 /// Streaming downloader handling HLS (`.m3u8`) and MPEG-DASH (`.mpd`) manifests.
 #[derive(Default)]
@@ -76,10 +77,26 @@ impl Downloader for StreamDownloader {
             to: TaskState::Downloading,
         });
 
-        let is_dash = matches!(request.kind_hint, Some(DownloadKind::Dash))
-            || request.url.to_ascii_lowercase().contains(".mpd");
+        let lower = request.url.to_ascii_lowercase();
+        let is_dash =
+            matches!(request.kind_hint, Some(DownloadKind::Dash)) || lower.contains(".mpd");
+        let is_rtmp_rtsp = lower.starts_with("rtmp://")
+            || lower.starts_with("rtmps://")
+            || lower.starts_with("rtmpe://")
+            || lower.starts_with("rtsp://");
+        let is_live = matches!(request.kind_hint, Some(DownloadKind::LiveStream));
 
-        let total_bytes = if is_dash {
+        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+
+        let total_bytes = if is_rtmp_rtsp {
+            record_rtmp_rtsp(
+                &request.url,
+                &output_path,
+                self.ffmpeg_path.as_deref(),
+                cancel_rx,
+            )
+            .await?
+        } else if is_dash {
             download_dash(
                 task_id,
                 &client,
@@ -87,6 +104,18 @@ impl Downloader for StreamDownloader {
                 &headers,
                 &output_path,
                 self.ffmpeg_path.as_deref(),
+                &events,
+            )
+            .await?
+        } else if is_live {
+            record_live_hls(
+                task_id,
+                &client,
+                &request.url,
+                &headers,
+                &output_path,
+                self.ffmpeg_path.as_deref(),
+                cancel_rx,
                 &events,
             )
             .await?

@@ -67,11 +67,11 @@
 - [x] **5.2 GPUI Desktop App (`apps/desktop`)** for macOS Apple Silicon & Windows 11 (`GlobalTokio` + `flume`)
 
 ## Phase 6: Remaining Engine, Auth & Ecosystem Milestones
-- [ ] **6.1 Remaining Protocols, Archives & Live Streams**
-  - [ ] SFTP (`russh` + `russh-sftp`) in `omnifetch-http`
-  - [ ] Optional `zig c++` `libunrar` static build for RAR5 in `omnifetch-convert`
-  - [ ] Live HLS/DASH sliding-window polling & RTMP/RTSP graceful recording in `omnifetch-stream`
-  - [ ] Debrid REST unrestricting (Real-Debrid, AllDebrid, Premiumize)
+- [x] **6.1 Remaining Protocols, Archives & Live Streams**
+  - [x] SFTP (`russh` + `russh-sftp`) in `omnifetch-http`
+  - [ ] Optional `zig c++` `libunrar` static build for RAR5 in `omnifetch-convert` (deferred)
+  - [x] Live HLS sliding-window polling & RTMP/RTSP graceful recording in `omnifetch-stream`
+  - [x] Debrid REST unrestricting (Real-Debrid, AllDebrid, Premiumize) in `omnifetch-http`
 - [ ] **6.2 Native Extractors & Browser Auth**
   - [ ] Native GitHub Releases & Reddit JSON extractors + `gallery-dl` bridge in `omnifetch-extractor`
   - [ ] `rookie` browser cookie import (macOS & Windows 11)

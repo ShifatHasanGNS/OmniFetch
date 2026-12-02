@@ -20,6 +20,7 @@ use tokio::task::JoinSet;
 use crate::ftp::download_ftp;
 use crate::gdrive::{extract_gdrive_file_id, resolve_gdrive_url};
 use crate::probe::{ProbeResult, map_reqwest_err, parse_retry_after, probe_url};
+use crate::sftp::download_sftp;
 use crate::throttle::RateLimiter;
 use crate::uri::unwrap_obfuscated_uri;
 
@@ -91,6 +92,16 @@ impl Downloader for HttpDownloader {
     ) -> Result<DownloadOutcome, OmniError> {
         request.validate()?;
         let mut resolved_url = unwrap_obfuscated_uri(&request.url)?;
+        if resolved_url.starts_with("sftp://") {
+            return download_sftp(
+                task_id,
+                &resolved_url,
+                &request.output_dir,
+                request.filename_override.as_deref(),
+                events,
+            )
+            .await;
+        }
         if resolved_url.starts_with("ftp://") || resolved_url.starts_with("ftps://") {
             return download_ftp(
                 task_id,
