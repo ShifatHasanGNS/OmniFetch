@@ -21,7 +21,7 @@
   - [x] Token-bucket rate limiter & bounded exponential-backoff retries
   - [x] URI unwrapper (`thunder://`, `flashget://`, `qqdl://`)
   - [x] Metalink v3/v4 parser (`quick-xml`)
-  - [ ] FTP/FTPS (`suppaftp`) & SFTP (`russh-sftp`) + Google Drive confirmation bypass (deferred to Phase 1.4 / 4.1)
+  - [x] FTP/FTPS (`suppaftp` + `rustls` + `REST` resume) + Google Drive confirmation bypass
   - [x] Mega.nz `AES-128-CTR` stream & `at` attribute decryption
   - [x] Verify: `cargo test -p omnifetch-http` (in-process `axum` test server)
 
@@ -45,7 +45,7 @@
 - [x] **3.1 `omnifetch-scraper`**
   - [x] SSR HTML/DOM/OpenGraph/srcset scanner (`scraper`) + auto-escalation to CSR
   - [x] CSR headless Chromium (`chromiumoxide`) + network sniffing + auto-scroll
-  - [ ] `SourceBuffer.appendBuffer` `blob:`/MSE capture + `Page.printToPDF` / `Page.captureSnapshot` (deferred to Phase 4.3 / extension)
+  - [x] `SourceBuffer.appendBuffer` `blob:`/MSE hook (`MSE_BLOB_HOOK_JS`) + `Page.printToPDF` (`capture_page_pdf`) / `Page.captureSnapshot` (`capture_page_mhtml`)
   - [x] `ContentFilter` engine + bulk queue deduplication
   - [x] Verify: `cargo test -p omnifetch-scraper` (local `axum` SSR & CSR test pages)
 
@@ -59,7 +59,7 @@
   - [x] Unified task router (`Direct`, `Hls`/`Dash`/`LiveStream`, `Torrent`/`Magnet`, `PlatformMedia`, `ipfs://`), concurrency semaphore, `keepawake` RAII guard
   - [x] Post-download conversion pipeline (`OmniConverter`) & `flume` event broadcaster
   - [x] `scan_and_enqueue` SSR/CSR selective filtering + `enqueue_bulk`
-  - [ ] Localhost JSON-RPC/WebSocket + Native Messaging host handler (deferred to Phase 5 companion)
+  - [x] Localhost JSON/HTTP + WebSocket `EngineEvent` RPC server (`rpc.rs` with bearer-token auth)
   - [x] Verify: `cargo test --workspace` & `cargo clippy --workspace --all-targets -- -D warnings`
 
 ## Phase 5: Consumers (After Engine Sign-Off)

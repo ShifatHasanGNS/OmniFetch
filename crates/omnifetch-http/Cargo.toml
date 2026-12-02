@@ -17,9 +17,12 @@ omnifetch-core = { workspace = true }
 omnifetch-storage = { workspace = true }
 quick-xml = { workspace = true }
 reqwest = { workspace = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { workspace = true }
+suppaftp = { workspace = true }
 tokio = { workspace = true }
 url = { workspace = true }
+webpki-roots = "1.0"
 
 [dev-dependencies]
 axum = "0.8"

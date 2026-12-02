@@ -17,6 +17,8 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue, IF_RANGE, RANGE};
 use reqwest::{Client, StatusCode};
 use tokio::task::JoinSet;
 
+use crate::ftp::download_ftp;
+use crate::gdrive::{extract_gdrive_file_id, resolve_gdrive_url};
 use crate::probe::{ProbeResult, map_reqwest_err, parse_retry_after, probe_url};
 use crate::throttle::RateLimiter;
 use crate::uri::unwrap_obfuscated_uri;
@@ -88,8 +90,22 @@ impl Downloader for HttpDownloader {
         events: flume::Sender<EngineEvent>,
     ) -> Result<DownloadOutcome, OmniError> {
         request.validate()?;
-        let resolved_url = unwrap_obfuscated_uri(&request.url)?;
+        let mut resolved_url = unwrap_obfuscated_uri(&request.url)?;
+        if resolved_url.starts_with("ftp://") || resolved_url.starts_with("ftps://") {
+            return download_ftp(
+                task_id,
+                &resolved_url,
+                &request.output_dir,
+                request.filename_override.as_deref(),
+                events,
+            )
+            .await;
+        }
+
         let client = Self::build_client(request)?;
+        if extract_gdrive_file_id(&resolved_url).is_some() {
+            resolved_url = resolve_gdrive_url(&client, &resolved_url).await?;
+        }
         let headers = Self::build_headers(request)?;
 
         let _ = events.send(EngineEvent::StateChanged {

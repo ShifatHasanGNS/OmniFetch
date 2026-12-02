@@ -1,12 +1,28 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chromiumoxide::browser::{Browser, BrowserConfig};
 use chromiumoxide::cdp::browser_protocol::network::{
     EventRequestWillBeSent, EventResponseReceived,
 };
+use chromiumoxide::cdp::browser_protocol::page::{CaptureSnapshotParams, PrintToPdfParams};
 use futures_util::StreamExt;
 use omnifetch_core::{DiscoveredResource, OmniError};
+
+/// JavaScript init hook injected before page load to record `MediaSource` (`blob:`) chunks.
+pub const MSE_BLOB_HOOK_JS: &str = r#"
+(() => {
+    window.__omnifetchMseChunks = [];
+    const origAppend = SourceBuffer.prototype.appendBuffer;
+    SourceBuffer.prototype.appendBuffer = function(data) {
+        try {
+            const copy = new Uint8Array(data instanceof ArrayBuffer ? data : data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+            window.__omnifetchMseChunks.push(Array.from(copy));
+        } catch (_) {}
+        return origAppend.apply(this, arguments);
+    };
+})();
+"#;
 
 /// Discovers an installed Chromium/Chrome/Edge binary on macOS or Windows 11.
 pub fn discover_chromium_binary() -> Result<PathBuf, OmniError> {
@@ -189,4 +205,106 @@ fn is_interesting_mime(mime: &str) -> bool {
         || mime == "application/pdf"
         || mime == "application/vnd.apple.mpegurl"
         || mime == "application/dash+xml"
+}
+
+/// Renders `url` in headless Chromium and saves a PDF via CDP `Page.printToPDF`.
+pub async fn capture_page_pdf(url: &str, output_path: &Path) -> Result<PathBuf, OmniError> {
+    let chrome_exe = discover_chromium_binary()?;
+    let config = BrowserConfig::builder()
+        .chrome_executable(chrome_exe)
+        .no_sandbox()
+        .build()
+        .map_err(|err| {
+            OmniError::Storage(format!("failed to configure headless browser: {err}"))
+        })?;
+
+    let (mut browser, mut handler) =
+        Browser::launch(config)
+            .await
+            .map_err(|err| OmniError::Network {
+                message: format!("failed to launch headless browser: {err}"),
+                retryable: false,
+            })?;
+
+    let handler_task = tokio::spawn(async move {
+        while let Some(event) = handler.next().await {
+            if event.is_err() {
+                break;
+            }
+        }
+    });
+
+    let page = browser
+        .new_page(url)
+        .await
+        .map_err(|err| OmniError::Network {
+            message: format!("failed to open page {url}: {err}"),
+            retryable: true,
+        })?;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+
+    let pdf_bytes = page
+        .pdf(PrintToPdfParams::default())
+        .await
+        .map_err(|err| OmniError::Storage(format!("CDP printToPDF failed: {err}")))?;
+
+    if let Some(parent) = output_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    tokio::fs::write(output_path, pdf_bytes).await?;
+
+    let _ = browser.close().await;
+    handler_task.abort();
+    Ok(output_path.to_path_buf())
+}
+
+/// Renders `url` in headless Chromium and saves a single-file `.mhtml` snapshot via CDP.
+pub async fn capture_page_mhtml(url: &str, output_path: &Path) -> Result<PathBuf, OmniError> {
+    let chrome_exe = discover_chromium_binary()?;
+    let config = BrowserConfig::builder()
+        .chrome_executable(chrome_exe)
+        .no_sandbox()
+        .build()
+        .map_err(|err| {
+            OmniError::Storage(format!("failed to configure headless browser: {err}"))
+        })?;
+
+    let (mut browser, mut handler) =
+        Browser::launch(config)
+            .await
+            .map_err(|err| OmniError::Network {
+                message: format!("failed to launch headless browser: {err}"),
+                retryable: false,
+            })?;
+
+    let handler_task = tokio::spawn(async move {
+        while let Some(event) = handler.next().await {
+            if event.is_err() {
+                break;
+            }
+        }
+    });
+
+    let page = browser
+        .new_page(url)
+        .await
+        .map_err(|err| OmniError::Network {
+            message: format!("failed to open page {url}: {err}"),
+            retryable: true,
+        })?;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+
+    let snap = page
+        .execute(CaptureSnapshotParams::default())
+        .await
+        .map_err(|err| OmniError::Storage(format!("CDP captureSnapshot failed: {err}")))?;
+
+    if let Some(parent) = output_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    tokio::fs::write(output_path, snap.result.data.as_bytes()).await?;
+
+    let _ = browser.close().await;
+    handler_task.abort();
+    Ok(output_path.to_path_buf())
 }
