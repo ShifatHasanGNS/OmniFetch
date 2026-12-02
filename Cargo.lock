@@ -5293,8 +5293,11 @@ version = "0.1.0"
 dependencies = [
  "flume",
  "gpui",
+ "omnifetch-convert",
  "omnifetch-core",
  "omnifetch-engine",
+ "omnifetch-extractor",
+ "omnifetch-scraper",
  "rfd",
  "tokio",
 ]
